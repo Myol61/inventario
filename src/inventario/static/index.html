@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Registro de inventario</title>
+    <style>
+      :root { color-scheme: light; font-family: system-ui, sans-serif; color: #172033; background: #f3f6fa; }
+      * { box-sizing: border-box; }
+      body { margin: 0; padding: 2rem 1rem; }
+      main { max-width: 760px; margin: auto; padding: 2rem; background: white; border: 1px solid #dce3ed; border-radius: 16px; box-shadow: 0 12px 32px #1c2b4410; }
+      h1 { margin-top: 0; font-size: 1.65rem; }
+      p { color: #536176; line-height: 1.5; }
+      .actions { display: flex; flex-wrap: wrap; gap: .75rem; margin: 1rem 0; }
+      button, .download { display: inline-block; border: 0; border-radius: 8px; padding: .75rem 1rem; font: inherit; font-weight: 650; cursor: pointer; text-decoration: none; }
+      button.primary { color: white; background: #1769d2; }
+      button.secondary, .download { color: #172033; background: #e8eef6; }
+      button:disabled { opacity: .55; cursor: not-allowed; }
+      video { display: none; width: 100%; max-height: 380px; margin: 1rem 0; background: #111827; border-radius: 10px; object-fit: cover; }
+      .fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; }
+      label { display: grid; gap: .4rem; font-size: .92rem; font-weight: 650; }
+      input { width: 100%; padding: .7rem; border: 1px solid #c9d3e0; border-radius: 7px; font: inherit; }
+      .status { min-height: 1.5rem; margin: .75rem 0; }
+      .status.error { color: #b42318; }
+      .status.success { color: #157347; }
+      .hint { font-size: .88rem; }
+      @media (max-width: 540px) { body { padding: .75rem; } main { padding: 1.25rem; } .fields { grid-template-columns: 1fr; } }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>Registro de inventario</h1>
+      <p>Escanea el QR con los campos en este orden, separados por comas: Codigo, Nombre, cantidad, lote, maquina, consecutivo.</p>
+      <div class="actions">
+        <button id="start" class="primary" type="button">Leer código QR</button>
+        <button id="stop" class="secondary" type="button" disabled>Detener cámara</button>
+      </div>
+      <video id="video" playsinline aria-label="Vista de la cámara"></video>
+      <p id="status" class="status" role="status" aria-live="polite"></p>
+      <form id="record-form">
+        <div class="fields">
+          <label>Codigo<input name="codigo" required maxlength="250"></label>
+          <label>Nombre<input name="nombre" required maxlength="250"></label>
+          <label>cantidad<input name="cantidad" required maxlength="100"></label>
+          <label>lote<input name="lote" required maxlength="250"></label>
+          <label>maquina<input name="maquina" required maxlength="250"></label>
+          <label>consecutivo<input name="consecutivo" required maxlength="100"></label>
+        </div>
+        <p class="hint">Revisa o ajusta los datos antes de guardar. La cantidad y el consecutivo se conservan como texto.</p>
+        <div class="actions">
+          <button id="save" class="primary" type="submit">Confirmar y guardar</button>
+          <a class="download" href="/api/registros/archivo">Descargar Excel</a>
+        </div>
+      </form>
+    </main>
+    <script>
+      const fields = ["codigo", "nombre", "cantidad", "lote", "maquina", "consecutivo"];
+      const video = document.querySelector("#video");
+      const status = document.querySelector("#status");
+      const startButton = document.querySelector("#start");
+      const stopButton = document.querySelector("#stop");
+      const form = document.querySelector("#record-form");
+      let stream;
+      let scanning = false;
+
+      function showStatus(message, kind = "") {
+        status.textContent = message;
+        status.className = `status ${kind}`;
+      }
+
+      function stopCamera() {
+        scanning = false;
+        if (stream) {
+          stream.getTracks().forEach((track) => track.stop());
+          stream = undefined;
+        }
+        video.srcObject = null;
+        video.style.display = "none";
+        startButton.disabled = false;
+        stopButton.disabled = true;
+      }
+
+      function applyQrText(text) {
+        const values = text.split(",").map((value) => value.trim());
+        if (values.length !== fields.length || values.some((value) => !value)) {
+          showStatus("El QR debe incluir seis campos no vacíos separados por comas.", "error");
+          return false;
+        }
+        fields.forEach((field, index) => {
+          form.elements[field].value = values[index];
+        });
+        showStatus("QR leído. Verifica los datos y confirma para guardarlos.");
+        return true;
+      }
+
+      async function scanFrame(detector) {
+        if (!scanning) return;
+        try {
+          const codes = await detector.detect(video);
+          if (codes.length && applyQrText(codes[0].rawValue)) {
+            stopCamera();
+            return;
+          }
+        } catch (error) {
+          showStatus(`No se pudo leer el QR: ${error.message}`, "error");
+          stopCamera();
+          return;
+        }
+        requestAnimationFrame(() => scanFrame(detector));
+      }
+
+      startButton.addEventListener("click", async () => {
+        if (!("BarcodeDetector" in window)) {
+          showStatus("Este navegador no admite lectura QR por cámara. Prueba con Chrome o Edge actualizado.", "error");
+          return;
+        }
+        if (!navigator.mediaDevices?.getUserMedia) {
+          showStatus("No se pudo acceder a la cámara. Abre esta página en HTTPS o en localhost.", "error");
+          return;
+        }
+        try {
+          const detector = new BarcodeDetector({ formats: ["qr_code"] });
+          stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" }, audio: false });
+          video.srcObject = stream;
+          await video.play();
+          video.style.display = "block";
+          startButton.disabled = true;
+          stopButton.disabled = false;
+          scanning = true;
+          showStatus("Apunta la cámara al código QR.");
+          scanFrame(detector);
+        } catch (error) {
+          stopCamera();
+          showStatus(`No se pudo iniciar la cámara: ${error.message}`, "error");
+        }
+      });
+
+      stopButton.addEventListener("click", stopCamera);
+
+      form.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        const record = Object.fromEntries(new FormData(form).entries());
+        if (!window.confirm("¿Confirmas guardar este registro en el archivo Excel?")) return;
+        const saveButton = document.querySelector("#save");
+        saveButton.disabled = true;
+        try {
+          const response = await fetch("/api/registros", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(record),
+          });
+          const result = await response.json();
+          if (!response.ok) throw new Error(result.detail || "No se pudo guardar el registro.");
+          showStatus(result.mensaje, "success");
+          form.reset();
+        } catch (error) {
+          showStatus(`Error al guardar: ${error.message}`, "error");
+        } finally {
+          saveButton.disabled = false;
+        }
+      });
+    </script>
+  </body>
+</html>
